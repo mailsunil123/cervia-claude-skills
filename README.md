@@ -14,8 +14,8 @@ A skill is a folder of instructions, scripts and templates that Claude loads whe
 **Claude Code:** copy the skill's folder into `~/.claude/skills/` (for all your projects) or into `.claude/skills/` inside a project.
 
 ```bash
-git clone https://github.com/OWNER/REPO.git
-cp -r REPO/static-site-to-godaddy ~/.claude/skills/
+git clone https://github.com/mailsunil123/cervia-claude-skills.git
+cp -r cervia-claude-skills/static-site-to-godaddy ~/.claude/skills/
 ```
 
 **Claude apps (web, desktop):** zip the skill's folder (the zip should contain the folder, with `SKILL.md` inside it) and add it in the skills section of your Claude settings, where your plan allows custom skills.
