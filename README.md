@@ -20,7 +20,40 @@ cp -r cervia-claude-skills/static-site-to-godaddy ~/.claude/skills/
 
 **Claude apps (web, desktop):** zip the skill's folder (the zip should contain the folder, with `SKILL.md` inside it) and add it in the skills section of your Claude settings, where your plan allows custom skills.
 
-Then just ask, for example: *"Put the website in ./my-site on GoDaddy Node.js Hosting, with a contact form."*
+## How to use `static-site-to-godaddy`
+
+Once the skill is installed, you don't run anything yourself. You describe what you want and Claude follows the skill's steps.
+
+**Before you start, have ready:**
+- your website folder, with `index.html` at the top (or a zip of it),
+- a GoDaddy account with **Node.js Hosting** (part of an eligible GoDaddy Web Hosting plan),
+- optionally, an empty GitHub repository for the site and the domain you want to use.
+
+**Step 1: Ask Claude.** Point it at your site and say what you want. For example:
+
+> Put the website in `./my-site` on GoDaddy Node.js Hosting.
+
+> Deploy my site to GoDaddy with a working contact form that emails `hello@example.com`, and connect it to `example.com`.
+
+> My GoDaddy site shows the old page after I pushed an update. Can you check what's wrong?
+
+> My website's contact form says "sent" but I never get the emails. Why?
+
+**Step 2: Claude prepares the site.** It copies your site into a new folder (your original is never changed), adds the small server and settings GoDaddy needs, runs GoDaddy's own validator, and tests every page and link locally. It tells you about anything broken, such as a missing image, before going further.
+
+**Step 3: Claude pushes it to GitHub** (if you gave it a repository), or makes a zip you can upload.
+
+**Step 4: You click through GoDaddy, with Claude guiding you.** GoDaddy doesn't allow automated sign-in, so Claude gives you click-by-click instructions to:
+1. open your Node.js Hosting app and connect the GitHub repository (or upload the zip),
+2. preview it and click **Publish**,
+3. add your domain under **Domain**, including the verification record GoDaddy asks for,
+4. with a contact form: add the secret `CONTACT_FORM_RECIPIENT_EMAIL` in **Settings**, then publish again.
+
+**Step 5: Claude checks the live site.** It confirms your domain shows the new site and, with a contact form, can send a test message. If emails don't arrive, it checks your domain's email records and explains the fix in plain English.
+
+**Updating the site later:** ask Claude to make the change, for example *"Add a pricing section and redeploy"*. It updates the files, re-runs the checks and pushes. You click **Publish** in GoDaddy.
+
+**Tip:** if your GoDaddy plan is classic cPanel hosting or Websites + Marketing (the template builder), say so. The skill tells you what works for those instead.
 
 ## Using the scripts without Claude
 
