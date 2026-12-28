@@ -1,0 +1,68 @@
+<!--
+  Contact form for sites converted with static-site-to-godaddy --contact.
+  Paste the <form> where the form should appear and the <script> just before </body>.
+  It posts JSON to /api/contact, shows a status message, and blocks simple spam bots.
+  Change SUPPORT_EMAIL to the address visitors can write to if sending fails.
+-->
+<form id="contact-form" novalidate>
+  <label>Name <input type="text" name="name" required autocomplete="name"></label>
+  <label>Email <input type="email" name="email" required autocomplete="email"></label>
+  <label>Company (optional) <input type="text" name="company" autocomplete="organization"></label>
+  <label>Message <textarea name="message" rows="5" required></textarea></label>
+  <!-- Honeypot: hidden from people, bots fill it in -->
+  <div aria-hidden="true" style="position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden">
+    <label>Website <input type="text" name="website" tabindex="-1" autocomplete="off"></label>
+  </div>
+  <button type="submit" id="contact-submit">Send message</button>
+  <p id="contact-status" role="status" aria-live="polite" hidden></p>
+</form>
+
+<script>
+(function () {
+  var SUPPORT_EMAIL = 'you@example.com';
+  var form = document.getElementById('contact-form');
+  var btn = document.getElementById('contact-submit');
+  var status = document.getElementById('contact-status');
+  var label = btn.textContent;
+  function show(ok, msg) {
+    status.hidden = false;
+    status.style.color = ok ? '#14532D' : '#7F1D1D';
+    status.textContent = msg;
+  }
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var f = form.elements;
+    if (!f.name.value.trim() || !f.email.value.trim() || !f.message.value.trim()) {
+      return show(false, 'Please fill in your name, email and message.');
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.value.trim())) {
+      return show(false, 'Please enter a valid email address.');
+    }
+    btn.disabled = true; btn.textContent = 'Sending…';
+    try {
+      var res = await fetch('/api/contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: f.name.value, email: f.email.value, company: f.company.value,
+          message: f.message.value, website: f.website.value
+        })
+      });
+      var data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (res.ok && data.success) {
+        form.reset();
+        show(true, 'Thanks! Your message has been sent.');
+      } else if (res.status === 400 || res.status === 429) {
+        show(false, data.error || 'Please check the form and try again.');
+      } else {
+        show(false, 'Sorry, we could not send your message. Please email ' + SUPPORT_EMAIL + '.');
+      }
+    } catch (err) {
+      show(false, 'Sorry, we could not send your message. Please email ' + SUPPORT_EMAIL + '.');
+    } finally {
+      btn.disabled = false; btn.textContent = label;
+    }
+  });
+})();
+</script>
