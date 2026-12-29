@@ -9,6 +9,7 @@ A skill is a folder of instructions, scripts and templates that Claude loads whe
 |---|---|
 | [`static-site-to-godaddy`](static-site-to-godaddy/) | Puts a plain HTML/CSS/JS website on **GoDaddy Node.js Hosting**: wraps it in a tiny Express app, checks it with GoDaddy's own validator, tests every page locally, adds an optional working contact form, and walks you through connecting your domain and fixing email delivery. |
 | [`mcp-server-scaffolder`](mcp-server-scaffolder/) | Turns an existing REST API (OpenAPI spec) into a **safe, tested MCP server** so Claude and other agents can use it: read/write/destructive tool classification, confirmation before destructive actions, secrets from the environment, helpful errors, generated tests, and a linter that checks any MCP server's tools. |
+| [`csv-schema-mapper`](csv-schema-mapper/) | Converts a source **CSV or Excel** file into a target CSV format described by a schema or template CSV: drafts the column mapping, cleans dates, numbers and values, validates every row, and produces the converted file, an error report, a reusable mapping file and a standalone Python script. |
 
 ## Installing a skill
 
@@ -18,6 +19,7 @@ A skill is a folder of instructions, scripts and templates that Claude loads whe
 git clone https://github.com/mailsunil123/cervia-claude-skills.git
 cp -r cervia-claude-skills/static-site-to-godaddy ~/.claude/skills/
 cp -r cervia-claude-skills/mcp-server-scaffolder ~/.claude/skills/
+cp -r cervia-claude-skills/csv-schema-mapper ~/.claude/skills/
 ```
 
 **Claude apps (web, desktop):** zip the skill's folder (the zip should contain the folder, with `SKILL.md` inside it) and add it in the skills section of your Claude settings, where your plan allows custom skills.
@@ -141,6 +143,50 @@ Most of the remaining time goes on decisions only you can make: which tools to e
 
 **Adding more tools later:** ask, for example *"Add the create_invoice operation, marked destructive"*. Claude regenerates, re-tests and updates the README.
 
+## When to use `csv-schema-mapper`
+
+Use it when:
+- you need data from one system in **another system's import format**: a CRM export into a new CRM, supplier price lists into your catalogue, survey results into a reporting template;
+- the target layout is described in a **CSV**: a schema (one row per field with type and rules) or simply a template header row;
+- the source is **messy**: mixed date formats, currency symbols, Y/N flags, country names instead of codes, first and last names that must be combined;
+- you'll **repeat the conversion** every week or month and want a script you can re-run.
+
+Don't use it when:
+- the data is huge or relational (millions of rows, joins across tables): use a database or ETL tool;
+- it's a five-minute edit easier done by hand in a spreadsheet.
+
+## How much time `csv-schema-mapper` saves
+
+Rough estimates for a first conversion of a messy export with 10–30 columns and a few thousand rows. Your times will vary.
+
+| Task | By hand | With the skill |
+|---|---|---|
+| Understanding both files and matching columns | 30–90 min | about 5 min (profiled and drafted) |
+| Cleaning dates, numbers, names and lookup values | 1–4 hours | 10–20 min reviewing suggested transforms |
+| Finding and explaining bad rows (duplicates, bad emails, impossible dates) | 1–3 hours | automatic error report |
+| Checking the result against the target rules | 30–60 min | automatic |
+| Making it repeatable for next month | 1–3 hours (writing a script) | seconds (exported script) |
+| **Total, first time** | **about half a day to 2 days** | **about 30–60 minutes** |
+| **Each later run** | often the same again | **seconds** |
+
+## How to use `csv-schema-mapper`
+
+**Before you start, have ready:** the source file (`.csv`, `.tsv` or `.xlsx`) and a CSV describing the target: a schema CSV (field, type, required, allowed values...) or a template with the target header row. See the [skill page](csv-schema-mapper/) for both formats.
+
+**Step 1: Ask Claude.** For example:
+
+> Convert `crm_export.xlsx` into the format in `target_schema.csv`.
+
+> Map this supplier price list to our product import template. Prices use commas for decimals.
+
+**Step 2: Claude profiles both files and drafts the mapping**, matching columns, suggesting cleaning steps, and marking anything uncertain.
+
+**Step 3: You review it together.** Claude asks about ambiguous dates, unknown values and fields with no obvious source.
+
+**Step 4: Claude converts the file** and gives you the clean output plus an error report listing every rejected row and why.
+
+**Step 5: You get the reusable pieces:** `mapping.yaml` and a standalone script (`python convert_customers.py next_month.csv output.csv`) that runs without Claude.
+
 ## Using the scripts without Claude
 
 Every script also runs on its own:
@@ -159,7 +205,15 @@ python3 mcp-server-scaffolder/scripts/scaffold.py ./api-openapi.yaml --out ./my-
 python3 mcp-server-scaffolder/scripts/lint_tools.py -- python -m my_api_mcp
 ```
 
-Requirements: `static-site-to-godaddy` needs Python 3.9+, Node.js 18+ and npm (screenshots optionally use Python Playwright). `mcp-server-scaffolder` needs Python 3.10+.
+```bash
+pip install pyyaml openpyxl
+python3 csv-schema-mapper/scripts/profile.py source.xlsx --target target_schema.csv
+python3 csv-schema-mapper/scripts/suggest_mapping.py source.xlsx target_schema.csv --out mapping.yaml
+python3 csv-schema-mapper/scripts/convert.py source.xlsx mapping.yaml target_schema.csv --out output.csv
+python3 csv-schema-mapper/scripts/export_script.py mapping.yaml target_schema.csv --out convert_source.py
+```
+
+Requirements: `static-site-to-godaddy` needs Python 3.9+, Node.js 18+ and npm (screenshots optionally use Python Playwright). `mcp-server-scaffolder` needs Python 3.10+. `csv-schema-mapper` needs Python 3.9+ with PyYAML and openpyxl.
 
 ## Contributing
 

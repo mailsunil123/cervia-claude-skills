@@ -1,0 +1,44 @@
+# Mapping: crm_export.csv -> target_schema.csv
+# Drafted with suggest_mapping.py, then reviewed and finished by hand (or by Claude with the user).
+
+options:
+  on_error: reject_row   # rows with any problem go to the error report, not the output
+
+fields:
+  customer_id:
+    from: "Cust #"
+    transform: [trim, upper]            # "c00101" -> "C00101"; schema checks the C12345 pattern
+
+  full_name:
+    from: [First Name, Last Name]
+    transform: [{join: " "}, collapse_spaces, title]   # "ana" + "GARCIA" -> "Ana Garcia"
+
+  email:
+    from: E-mail Address
+    transform: [trim, lower]
+
+  phone:
+    from: Phone
+    transform: [trim, {regex_replace: {pattern: "[^0-9+]", replacement: ""}}]   # keep digits and +
+
+  signup_date:
+    from: Joined
+    transform:
+      - date: {input: ["%m/%d/%Y", "%Y-%m-%d"], output: "%Y-%m-%d"}   # US month/day, plus ISO dates
+
+  status:
+    from: Active?
+    transform:
+      - trim
+      # "maybe" is deliberately left unmapped: it isn't a valid status, so the row is reported, not guessed
+      - map: {Y: active, N: inactive}
+
+  lifetime_value:
+    from: Lifetime Value
+    transform: [none_if: [N/A], number: {round: 2}]   # "$1,250.00" -> 1250.0; blank uses the schema default 0
+
+  country_code:
+    from: Country
+    transform:
+      - trim
+      - map: {United States: US, US: US, Canada: CA, United Kingdom: GB, India: IN, Australia: AU, Japan: JP}

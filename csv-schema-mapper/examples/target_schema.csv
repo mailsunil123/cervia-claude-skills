@@ -1,0 +1,9 @@
+field,type,required,unique,format,allowed_values,max_length,pattern,default,description
+customer_id,string,yes,yes,,,6,C\d{5},,Customer ID in the form C12345
+full_name,string,yes,,,,100,,,First and last name
+email,email,yes,yes,,,254,,,Lower-case email address
+phone,string,no,,,,20,"\+?\d{7,15}",,Digits only with optional leading +
+signup_date,date,yes,,%Y-%m-%d,,,,,Date the customer joined
+status,string,yes,,,active|inactive,,,,Account status
+lifetime_value,number,no,,,,,,0,Total spend in USD
+country_code,string,yes,,,US|CA|GB|IN|AU|JP,2,,,ISO 3166 two-letter code

@@ -1,0 +1,9 @@
+Cust #,First Name,Last Name,E-mail Address,Phone,Joined,Active?,Lifetime Value,Country,Notes
+c00101,ana,GARCIA,Ana.Garcia@Example.com,(415) 555-0101,03/14/2023,Y,"$1,250.00",United States,VIP
+C00102,Ben,Okafor, ben.okafor@example.org ,+1 416 555 0102,11/02/2022,N,$89.99,Canada,
+C00103,Chloe,Smith,chloe.smith@example.co.uk,020 7946 0103,07/30/2024,Y,"$2,400",United Kingdom,Referred by Ben
+C00104,Dev,Patel,dev.patel@example.in,+91 98765 43210,2024-01-05,y,"$310.5",India,
+C00105,,Nguyen,e.nguyen@example.com,555 0105,05/19/2023,N,$0,Australia,Missing first name
+C00106,Farah,Khan,farah.khan[at]example.com,555-0106,08/08/2023,Y,$120.00,United States,Bad email
+C00102,Gus,Lee,gus.lee@example.com,555-0107,13/45/2023,Y,$75.00,US,Duplicate ID and bad date
+C00108,Hana,Sato,hana.sato@example.jp,555-0108,09/12/2023,maybe,N/A,Japan,Unknown status
