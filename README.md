@@ -8,6 +8,7 @@ A skill is a folder of instructions, scripts and templates that Claude loads whe
 | Skill | What it does |
 |---|---|
 | [`static-site-to-godaddy`](static-site-to-godaddy/) | Puts a plain HTML/CSS/JS website on **GoDaddy Node.js Hosting**: wraps it in a tiny Express app, checks it with GoDaddy's own validator, tests every page locally, adds an optional working contact form, and walks you through connecting your domain and fixing email delivery. |
+| [`mcp-server-scaffolder`](mcp-server-scaffolder/) | Turns an existing REST API (OpenAPI spec) into a **safe, tested MCP server** so Claude and other agents can use it: read/write/destructive tool classification, confirmation before destructive actions, secrets from the environment, helpful errors, generated tests, and a linter that checks any MCP server's tools. |
 
 ## Installing a skill
 
@@ -16,6 +17,7 @@ A skill is a folder of instructions, scripts and templates that Claude loads whe
 ```bash
 git clone https://github.com/mailsunil123/cervia-claude-skills.git
 cp -r cervia-claude-skills/static-site-to-godaddy ~/.claude/skills/
+cp -r cervia-claude-skills/mcp-server-scaffolder ~/.claude/skills/
 ```
 
 **Claude apps (web, desktop):** zip the skill's folder (the zip should contain the folder, with `SKILL.md` inside it) and add it in the skills section of your Claude settings, where your plan allows custom skills.
@@ -34,7 +36,7 @@ Don't use it when:
 - you use **GoDaddy Websites + Marketing** (the template builder): it can't host your own HTML;
 - your project is already a **Node.js app or framework** (React with a server, Next.js and so on): it needs adapting, not wrapping.
 
-## How much time it saves
+## How much time `static-site-to-godaddy` saves
 
 Rough estimates for a first deployment by someone comfortable with websites but new to GoDaddy Node.js Hosting, based on deploying [cervia.ai](https://cervia.ai), the site this skill was built from. Your times will vary.
 
@@ -85,6 +87,60 @@ Once the skill is installed, you don't run anything yourself. You describe what 
 
 **Tip:** if your GoDaddy plan is classic cPanel hosting or Websites + Marketing (the template builder), say so. The skill tells you what works for those instead.
 
+## When to use `mcp-server-scaffolder`
+
+Use it when:
+- you want Claude (or another AI agent) to **work with an existing API**: your company's CRM, ticketing system, internal service, or a third-party API;
+- you have an **OpenAPI/Swagger spec**, or API docs Claude can turn into one;
+- you need the server to be **safe enough for real data**: limited tools, confirmation before deleting or sending anything, no leaked keys;
+- you want to **review an existing MCP server** (any language) for unclear tools and risky permissions.
+
+Don't use it when:
+- the service already has a good **official MCP server or Claude connector**: use that instead;
+- you need a throwaway demo in five minutes: asking Claude directly is fine;
+- the "API" is really a database or file system you want agents to query directly: that needs a different, more careful design.
+
+## How much time `mcp-server-scaffolder` saves
+
+Rough estimates for a careful, production-minded server over an API with about 10–20 endpoints, built by an experienced developer new to MCP. Your times will vary.
+
+| Task | By hand | With the skill |
+|---|---|---|
+| Learning the current MCP SDK and setting up the project | 1–3 hours | none |
+| Writing one tool per endpoint, with typed and validated parameters | 3–8 hours | seconds (generated) |
+| Safety: read/write/destructive classification, confirmation, secrets, timeouts, error messages | 2–4 hours | built in |
+| Tests with a mocked API | 2–4 hours | generated, run in seconds |
+| Writing tool descriptions agents understand | 1–2 hours | 30–60 min (guided, linted) |
+| Security review | 1–2 hours, if done at all | 15–30 min with the checklist |
+| Connecting to Claude Desktop / Claude Code and debugging | 1–2 hours | about 10 min |
+| **Total** | **about 1.5–3 days** | **about 1.5–2.5 hours** |
+
+Most of the remaining time goes on decisions only you can make: which tools to expose, and how to describe them.
+
+## How to use `mcp-server-scaffolder`
+
+**Before you start, have ready:** the API's OpenAPI spec (file or URL) or its documentation, the API's base URL, how it authenticates (token, API key, basic, none), and a test or sandbox account if you'll try write actions.
+
+**Step 1: Ask Claude.** For example:
+
+> Turn the API in `./crm-openapi.yaml` into an MCP server. Start read-only, it uses a bearer token.
+
+> Build an MCP server for our ticketing API from these docs: https://... Let agents search and read tickets, and add comments, but nothing else.
+
+> Review my MCP server (`npx -y @acme/mcp-server`) for unclear tool descriptions and security risks.
+
+**Step 2: Agree the tools.** Claude lists every API operation as a proposed tool, marked **read**, **write** or **destructive**, and recommends starting with read-only. You choose what to expose.
+
+**Step 3: Claude generates and tests the server.** You get a Python project using the official MCP SDK, with generated tests (run against a mocked API, so nothing real is touched) and a lint report on the tools.
+
+**Step 4: Claude improves the tool descriptions** so agents choose the right tool and fill in parameters correctly, then re-runs the linter until it's clean.
+
+**Step 5: Security review.** Claude goes through the checklist with you: minimum permissions for the API key, which tools can change or delete data, secrets handling, response limits.
+
+**Step 6: Connect it.** Claude gives you the exact Claude Desktop or Claude Code configuration. You add your API key there, never in the code. Destructive tools will always ask you to approve before they run.
+
+**Adding more tools later:** ask, for example *"Add the create_invoice operation, marked destructive"*. Claude regenerates, re-tests and updates the README.
+
 ## Using the scripts without Claude
 
 Every script also runs on its own:
@@ -96,7 +152,14 @@ python3 static-site-to-godaddy/scripts/check_site.py ./my-site-godaddy --screens
 python3 static-site-to-godaddy/scripts/dns_check.py example.com
 ```
 
-Requirements: Python 3.9+, Node.js 18+ and npm. Screenshots optionally use Python Playwright.
+```bash
+pip install pyyaml "mcp>=2.4,<3"
+python3 mcp-server-scaffolder/scripts/scaffold.py ./api-openapi.yaml --plan
+python3 mcp-server-scaffolder/scripts/scaffold.py ./api-openapi.yaml --out ./my-api-mcp --name my-api --read-only
+python3 mcp-server-scaffolder/scripts/lint_tools.py -- python -m my_api_mcp
+```
+
+Requirements: `static-site-to-godaddy` needs Python 3.9+, Node.js 18+ and npm (screenshots optionally use Python Playwright). `mcp-server-scaffolder` needs Python 3.10+.
 
 ## Contributing
 

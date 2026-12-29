@@ -4,7 +4,7 @@ A Claude skill that puts a plain HTML/CSS/JS website on **GoDaddy Node.js Hostin
 
 **Use it when** you have a plain website (hand-built, exported or AI-generated) and want it live on GoDaddy Node.js Hosting, need a working contact form, need to connect your GoDaddy domain, or your contact-form emails aren't arriving. **Not for** cPanel uploads, GoDaddy Websites + Marketing, or apps that are already Node.js projects.
 
-**Time saved:** roughly 4–9 hours by hand down to about 30–45 minutes for a first deployment, most of which is GoDaddy's own dashboard clicks. See the [full breakdown](../README.md#how-much-time-it-saves).
+**Time saved:** roughly 4–9 hours by hand down to about 30–45 minutes for a first deployment, most of which is GoDaddy's own dashboard clicks. See the [full breakdown](../README.md#how-much-time-static-site-to-godaddy-saves).
 
 **How to install and use it:** see [When to use](../README.md#when-to-use-static-site-to-godaddy) and [How to use](../README.md#how-to-use-static-site-to-godaddy) in the main README.
 

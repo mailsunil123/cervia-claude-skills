@@ -1,0 +1,89 @@
+openapi: 3.0.3
+info:
+  title: Bookstore API
+  version: 1.0.0
+  description: Small example API used to try mcp-server-scaffolder.
+servers:
+  - url: https://api.bookstore.example.com/v1
+components:
+  schemas:
+    OrderItem:
+      type: object
+      required: [book_id, quantity]
+      properties:
+        book_id:
+          type: string
+          description: ID of the book to order, as returned by searchBooks.
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 20
+          description: Number of copies (1-20).
+paths:
+  /books:
+    get:
+      operationId: searchBooks
+      summary: Search the catalogue by title, author or genre.
+      description: Returns up to `limit` books with id, title, author, price and stock. Use get_book for full details of one book.
+      parameters:
+        - name: q
+          in: query
+          description: Words to search for in titles and author names, e.g. "dune herbert".
+          schema: { type: string }
+        - name: genre
+          in: query
+          description: Only return books in this genre.
+          schema: { type: string, enum: [fiction, non-fiction, children, technical] }
+        - name: limit
+          in: query
+          description: Maximum number of results.
+          schema: { type: integer, minimum: 1, maximum: 50 }
+  /books/{bookId}:
+    get:
+      operationId: getBook
+      summary: Get full details of one book.
+      parameters:
+        - name: bookId
+          in: path
+          required: true
+          description: The book's ID from searchBooks.
+          schema: { type: string }
+  /orders:
+    post:
+      operationId: createOrder
+      summary: Place an order for one book for a customer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer_email, item]
+              properties:
+                customer_email:
+                  type: string
+                  format: email
+                  description: Customer's email address for the receipt.
+                item:
+                  $ref: '#/components/schemas/OrderItem'
+                gift_note:
+                  type: string
+                  maxLength: 200
+                  description: Optional note printed on the packing slip.
+  /orders/{orderId}:
+    delete:
+      operationId: cancelOrder
+      summary: Cancel an order that has not shipped yet.
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          description: The order's ID, e.g. "ord_123".
+          schema: { type: string }
+  /stats:
+    get:
+      operationId: stats
+      parameters:
+        - name: period
+          in: query
+          schema: { type: string }
