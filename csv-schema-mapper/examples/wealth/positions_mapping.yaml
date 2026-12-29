@@ -1,0 +1,73 @@
+# Mapping: portfolios.xlsx (Accounts, Models & Sleeves, Holdings tabs) -> one row per account per holding.
+#
+# How the tabs connect:
+#   Holdings --(Model Code + Sleeve ID)--> Models & Sleeves --(Model Code, one model : many accounts)--> Accounts
+
+sources:
+  holdings: {sheet: Holdings}
+  models:   {sheet: "Models & Sleeves"}
+  accounts: {sheet: Accounts}
+
+base: holdings          # start from holdings: every output row is one holding...
+
+joins:
+  # ...find its sleeve (exactly one row per model + sleeve)
+  - from: [holdings.Model Code, holdings.Sleeve ID]
+    to:   [models.Model Code, models.Sleeve ID]
+    type: one
+  # ...then repeat it for every account that follows that model
+  - from: models.Model Code
+    to:   accounts.Model Code
+    type: many
+
+checks:
+  - sum: models.Sleeve Target %          # sleeves of a model must add up to 100%
+    by: models.Model Code
+    equals: 100
+    reject_rows: true                     # don't produce positions for a broken model
+  - sum: holdings.Weight in Sleeve        # holdings of a sleeve must add up to 100% (stored as fractions: 1.0)
+    by: [holdings.Model Code, holdings.Sleeve ID]
+    equals: 1
+    tolerance: 0.0001
+  - unique: [holdings.Model Code, holdings.Sleeve ID, holdings.Ticker]   # a security once per sleeve
+    reject_rows: true
+  - exists: accounts.Model Code                # every account follows a known model
+    in: models.Model Code
+
+output_checks:
+  - sum: target_weight_pct               # every account must be 100% allocated...
+    by: account_number
+    equals: 100
+    reject_rows: true                     # ...otherwise hold back ALL its rows: never export a partial account
+  - unique: [account_number, ticker, sleeve_id]
+    reject_rows: true
+
+options:
+  on_error: reject_row
+
+fields:
+  account_number: {from: "accounts.Account #", transform: [trim, upper]}
+  account_name:   {from: accounts.Account Name, transform: [trim]}
+  custodian:      {from: accounts.Custodian, transform: [trim, upper]}
+  model_code:     {from: models.Model Code}
+  model_name:     {from: models.Model Name}
+  sleeve_id:      {from: models.Sleeve ID}
+  sleeve_name:    {from: models.Sleeve Name}
+  ticker:         {from: holdings.Ticker, transform: [trim, upper]}
+  cusip:          {from: holdings.CUSIP, transform: [trim, upper]}
+  security_name:  {from: holdings.Security Name}
+
+  sleeve_weight_pct:
+    from: models.Sleeve Target %
+    transform: [{number: {round: 4}}]
+  security_weight_in_sleeve_pct:          # Excel percent cells hold fractions (0.7 = 70%)
+    calc: "{holdings.Weight in Sleeve} * 100"
+    transform: [{round: 4}]
+  target_weight_pct:                      # 60% sleeve x 70% security = 42% of the account
+    calc: "{models.Sleeve Target %} * {holdings.Weight in Sleeve}"
+    transform: [{round: 4}]
+  target_value:
+    calc: "{accounts.Market Value} * {models.Sleeve Target %} / 100 * {holdings.Weight in Sleeve}"
+    transform: [{round: 2}]
+
+  as_of_date: {value: "2026-12-31"}

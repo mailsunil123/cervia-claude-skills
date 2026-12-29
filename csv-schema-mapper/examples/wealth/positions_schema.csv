@@ -1,0 +1,16 @@
+field,type,required,unique,format,allowed_values,max_length,pattern,default,description
+account_number,string,yes,,,,,"A-\d{4}",,Account number
+account_name,string,yes,,,,100,,,Registration name
+custodian,string,yes,,,SCHWAB|FIDELITY|PERSHING,,,,Custodian code
+model_code,string,yes,,,,20,,,Model the account follows
+model_name,string,yes,,,,100,,,
+sleeve_id,string,yes,,,,20,,,
+sleeve_name,string,yes,,,,100,,,
+ticker,string,yes,,,,5,"[A-Z]{1,5}",,
+cusip,string,yes,,,,9,"[0-9A-Z]{9}",,
+security_name,string,no,,,,200,,,
+sleeve_weight_pct,number,yes,,,,,,,Sleeve share of the model (percent)
+security_weight_in_sleeve_pct,number,yes,,,,,,,Security share of its sleeve (percent)
+target_weight_pct,number,yes,,,,,,,Security share of the whole account (percent)
+target_value,number,yes,,,,,,,Target dollar amount for this security in this account
+as_of_date,date,yes,,%Y-%m-%d,,,,,Date of the extract

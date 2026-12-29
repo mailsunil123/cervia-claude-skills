@@ -170,7 +170,7 @@ def infer_type(values):
         return "date"
     s = [str(v).strip() for v in vals]
     # Phone numbers, codes with leading zeros and long digit strings stay text.
-    textish = any(x.startswith("+") or (len(x) > 1 and x.startswith("0")) or len(x.lstrip("-")) > 12 for x in s)
+    textish = any(x.startswith("+") or re.match(r"-?0\d", x) or len(x.lstrip("-")) > 12 for x in s)
     if not textish and all(re.fullmatch(r"-?\d+", x) for x in s):
         return "integer"
     if not textish and all(_parse_number(x) is not None for x in s):
@@ -532,6 +532,14 @@ def check_mapping(mapping, headers, schema):
             if c not in headers:
                 close = sorted(headers, key=lambda h: -name_score(c, h))[:3]
                 problems.append(f"{k}: source column {c!r} not found (closest: {', '.join(close)})")
+        if "calc" in spec:
+            for ref in CALC_REF.findall(str(spec["calc"])):
+                if ref not in headers:
+                    problems.append(f"{k}: calc refers to unknown column {{{ref}}}")
+            try:
+                _calc_tree(CALC_REF.sub("0", str(spec["calc"])))
+            except TransformError as exc:
+                problems.append(f"{k}: {exc}")
         steps = spec.get("transform") or []
         if not isinstance(steps, list):
             problems.append(f"{k}: `transform` must be a list")
@@ -540,10 +548,378 @@ def check_mapping(mapping, headers, schema):
             n = st if isinstance(st, str) else next(iter(st), None) if isinstance(st, dict) else None
             if n not in TRANSFORMS:
                 problems.append(f"{k}: unknown transform {n!r}")
-    missing = [f["name"] for f in schema["fields"] if f.get("required") and not f.get("default") and f["name"] not in fmap]
+    def _unset(spec):
+        return spec is None or (isinstance(spec, dict) and spec.get("from") in (None, "", [])
+                                and "value" not in spec and "calc" not in spec and "default" not in str(spec.get("transform")))
+    missing = [f["name"] for f in schema["fields"]
+               if f.get("required") and not f.get("default") and (f["name"] not in fmap or _unset(fmap[f["name"]]))]
     for name in missing:
         problems.append(f"required target field {name!r} has no mapping")
     return problems
+
+
+# ------------------------------------------------------------------ calculated fields
+import ast as _ast
+
+CALC_REF = re.compile(r"\{([^{}]+)\}")
+_CALC_FUNCS = {"round": round, "abs": abs, "min": min, "max": max}
+_CALC_NODES = (_ast.Expression, _ast.BinOp, _ast.UnaryOp, _ast.Constant, _ast.Name, _ast.Load, _ast.Call,
+               _ast.Add, _ast.Sub, _ast.Mult, _ast.Div, _ast.USub, _ast.UAdd)
+
+
+def _calc_tree(expr):
+    try:
+        tree = _ast.parse(expr, mode="eval")
+    except SyntaxError:
+        raise TransformError(f"calc is not a valid expression: {expr!r}")
+    for node in _ast.walk(tree):
+        if not isinstance(node, _CALC_NODES):
+            raise TransformError(f"calc may only use numbers, + - * /, round/abs/min/max and {{column}} references: {expr!r}")
+        if isinstance(node, _ast.Call) and not (isinstance(node.func, _ast.Name) and node.func.id in _CALC_FUNCS):
+            raise TransformError("calc may only call round, abs, min or max")
+        if isinstance(node, _ast.Constant) and not isinstance(node.value, (int, float)):
+            raise TransformError("calc may only contain numbers")
+    return tree
+
+
+def safe_calc(expr, row):
+    """Evaluate arithmetic over {alias.column} references, e.g. "{a.value} * {b.weight} / 100"."""
+    env, i = {}, 0
+    def sub(mm):
+        nonlocal i
+        ref = mm.group(1)
+        raw = row.get(ref)
+        n = _parse_number(raw)
+        if n is None:
+            raise TransformError(f"calc needs a number in {ref}, got {_to_str(raw)!r}")
+        name = f"v{i}"
+        i += 1
+        env[name] = n
+        return name
+    code = CALC_REF.sub(sub, str(expr))
+    tree = _calc_tree(code)
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Name) and node.id not in env and node.id not in _CALC_FUNCS:
+            raise TransformError(f"unknown name {node.id!r} in calc (wrap column names in braces)")
+    try:
+        return eval(compile(tree, "<calc>", "eval"), {"__builtins__": {}}, {**_CALC_FUNCS, **env})
+    except ZeroDivisionError:
+        raise TransformError("calc divides by zero")
+
+
+# ------------------------------------------------------------------ several sheets / files
+def _key(row, cols, ignore_case=False):
+    k = tuple(_to_str(row.get(c, "")).strip() for c in cols)
+    return tuple(x.lower() for x in k) if ignore_case else k
+
+
+def _split_ref(ref):
+    alias, _, col = str(ref).partition(".")
+    if not col:
+        raise ValueError(f"{ref!r} must be written as source.column, e.g. holdings.model_id")
+    return alias, col
+
+
+def load_sources(path, mapping):
+    """Read every table named in mapping['sources'] (sheets of `path`, or other files)."""
+    tables = {}
+    base_dir = os.path.dirname(os.path.abspath(path)) if path else "."
+    for alias, spec in mapping["sources"].items():
+        spec = spec if isinstance(spec, dict) else {"sheet": spec}
+        file = spec.get("file")
+        file = os.path.join(base_dir, file) if file and not os.path.isabs(file) else (file or path)
+        headers, rows = read_table(file, spec.get("sheet"))
+        for i, r in enumerate(rows):
+            r["__line__"] = i + 2
+        label = spec.get("sheet") or os.path.basename(file)
+        tables[alias] = {"headers": headers, "rows": rows, "label": str(label)}
+    return tables
+
+
+def _rows_label(src):
+    return ", ".join(f"{t['label']} row {r['__line__']}" for t, r in src.values())
+
+
+def run_source_checks(tables, checks):
+    """Checks on the source tables. Returns (error records, set of (alias, row id) to reject)."""
+    errors, reject = [], set()
+    for chk in checks or []:
+        do_reject = bool(chk.get("reject_rows"))
+        if "sum" in chk:
+            alias, col = _split_ref(chk["sum"])
+            by = chk.get("by") or []
+            by = [by] if isinstance(by, str) else by
+            by_cols = [_split_ref(b)[1] for b in by]
+            target = float(chk.get("equals", 100))
+            tol = float(chk.get("tolerance", 0.01))
+            groups = {}
+            for r in tables[alias]["rows"]:
+                groups.setdefault(_key(r, by_cols), []).append(r)
+            for key, rs in groups.items():
+                vals = [_parse_number(r.get(col)) for r in rs]
+                if any(v is None for v in vals):
+                    total_txt, ok = "a non-numeric value", False
+                else:
+                    total = sum(vals)
+                    total_txt, ok = f"{total:g}", abs(total - target) <= tol
+                if not ok:
+                    lines = ", ".join(str(r["__line__"]) for r in rs)
+                    what = " / ".join(f"{c}={k!r}" for c, k in zip(by_cols, key)) or "all rows"
+                    errors.append({"source_row": f"{tables[alias]['label']} rows {lines}", "target_field": "(check)",
+                                   "source_columns": f"{alias}.{col}", "value": total_txt,
+                                   "problem": f"{col} for {what} adds up to {total_txt}, expected {target:g}"
+                                              + (" (rows rejected)" if do_reject else "")})
+                    if do_reject:
+                        reject.update((alias, id(r)) for r in rs)
+        elif "unique" in chk:
+            refs = chk["unique"] if isinstance(chk["unique"], list) else [chk["unique"]]
+            alias = _split_ref(refs[0])[0]
+            cols = [_split_ref(x)[1] for x in refs]
+            seen = {}
+            for r in tables[alias]["rows"]:
+                seen.setdefault(_key(r, cols), []).append(r)
+            for key, rs in seen.items():
+                if len(rs) > 1 and any(key):
+                    lines = ", ".join(str(r["__line__"]) for r in rs)
+                    errors.append({"source_row": f"{tables[alias]['label']} rows {lines}", "target_field": "(check)",
+                                   "source_columns": ", ".join(refs), "value": " / ".join(key),
+                                   "problem": f"duplicate {' + '.join(cols)} {' / '.join(key)!r}" + (" (rows rejected)" if do_reject else "")})
+                    if do_reject:
+                        reject.update((alias, id(r)) for r in rs)
+        elif "exists" in chk:
+            if "in" in chk:
+                left_ref, right_ref = chk["exists"], chk["in"]
+            else:
+                parts = str(chk["exists"]).split(" in ")
+                if len(parts) != 2:
+                    raise ValueError("exists check: write it as `exists: accounts.Model Code` and `in: models.Model Code`")
+                left_ref, right_ref = parts
+            (la, lc), (ra, rc) = _split_ref(left_ref.strip()), _split_ref(right_ref.strip())
+            known = {_to_str(r.get(rc)).strip() for r in tables[ra]["rows"]}
+            for r in tables[la]["rows"]:
+                v = _to_str(r.get(lc)).strip()
+                if v and v not in known:
+                    errors.append({"source_row": f"{tables[la]['label']} row {r['__line__']}", "target_field": "(check)",
+                                   "source_columns": f"{la}.{lc}", "value": v,
+                                   "problem": f"{lc} {v!r} has no match in {tables[ra]['label']} ({rc})" + (" (row rejected)" if do_reject else "")})
+                    if do_reject:
+                        reject.add((la, id(r)))
+        else:
+            raise ValueError(f"unknown check {chk!r}: use sum, unique or exists")
+    return errors, reject
+
+
+def _check_refs(tables, mapping):
+    """Every source.column named in joins and checks must exist."""
+    refs = []
+    for j in mapping.get("joins") or []:
+        for side in ("from", "to"):
+            refs += j[side] if isinstance(j.get(side), list) else [j.get(side)]
+    for c in mapping.get("checks") or []:
+        for k in ("sum", "unique", "by", "exists", "in"):
+            v = c.get(k)
+            if v is None:
+                continue
+            if k == "exists" and "in" not in c:
+                refs += [x.strip() for x in str(v).split(" in ")]
+            else:
+                refs += v if isinstance(v, list) else [v]
+    problems = []
+    for ref in refs:
+        if ref is None:
+            problems.append("a join is missing `from` or `to`")
+            continue
+        alias, col = _split_ref(ref)
+        if alias not in tables:
+            problems.append(f"{ref!r}: unknown source {alias!r} (sources: {', '.join(tables)})")
+        elif col not in tables[alias]["headers"]:
+            close = sorted(tables[alias]["headers"], key=lambda h: -name_score(col, h))[:3]
+            problems.append(f"{ref!r}: no column {col!r} in {tables[alias]['label']} (closest: {', '.join(close)})")
+    if problems:
+        raise ValueError("fix the joins/checks first:\n  - " + "\n  - ".join(dict.fromkeys(problems)))
+
+
+def sheet_names(path):
+    """Sheet names of an Excel workbook ([] for CSV)."""
+    if not str(path).lower().endswith((".xlsx", ".xlsm")):
+        return []
+    import openpyxl
+    wb = openpyxl.load_workbook(path, read_only=True)
+    return list(wb.sheetnames)
+
+
+def _key_values(rows, cols):
+    vals = []
+    for r in rows:
+        parts = tuple(_to_str(r.get(c)).strip().upper() for c in cols)
+        if all(parts):
+            vals.append(parts)
+    return vals
+
+
+def find_relationships(tables, min_overlap=0.8):
+    """Guess how tables link: columns whose values in one table are found in another.
+
+    tables: {alias: {"headers": [...], "rows": [...], "label": ...}}
+    Returns a list of {left, right, left_cols, right_cols, overlap, right_unique, left_unique, type},
+    meaning "each `left` row finds one (type one) or several (type many) `right` rows".
+    Composite keys are tried when one shared column alone is not unique on the right.
+    """
+    found = []
+    aliases = list(tables)
+    for la in aliases:
+        for ra in aliases:
+            if la == ra:
+                continue
+            L, R = tables[la], tables[ra]
+            pairs = []
+            for lc in L["headers"]:
+                lv = set(_key_values(L["rows"], [lc]))
+                if len(lv) < 2 and norm_name(lc) not in {norm_name(h) for h in R["headers"]}:
+                    continue
+                for rc in R["headers"]:
+                    same_name = norm_name(lc) == norm_name(rc)
+                    rv = set(_key_values(R["rows"], [rc]))
+                    if not lv or not rv:
+                        continue
+                    overlap = len(lv & rv) / len(lv)
+                    if overlap >= min_overlap and (same_name or (len(lv) >= 3 and overlap == 1.0)):
+                        pairs.append((lc, rc, overlap, same_name))
+            for lc, rc, overlap, same_name in pairs:
+                rvals = _key_values(R["rows"], [rc])
+                lvals = _key_values(L["rows"], [lc])
+                left_cols, right_cols = [lc], [rc]
+                r_unique = len(rvals) == len(set(rvals)) and len(rvals) == len(R["rows"])
+                if not r_unique:  # try adding a second shared column
+                    for lc2, rc2, _ov, same2 in pairs:
+                        if lc2 == lc or not same2:
+                            continue
+                        rv2 = _key_values(R["rows"], [rc, rc2])
+                        lv2 = set(_key_values(L["rows"], [lc, lc2]))
+                        if len(rv2) == len(set(rv2)) == len(R["rows"]) and lv2 and len(lv2 & set(rv2)) / len(lv2) >= min_overlap:
+                            left_cols, right_cols, r_unique = [lc, lc2], [rc, rc2], True
+                            lvals = _key_values(L["rows"], left_cols)
+                            break
+                found.append({
+                    "left": la, "right": ra, "left_cols": left_cols, "right_cols": right_cols,
+                    "overlap": round(overlap, 3), "same_name": same_name,
+                    "right_unique": r_unique, "left_unique": len(lvals) == len(set(lvals)),
+                    "type": "one" if r_unique else "many",
+                })
+    # keep the best (composite/one first) per table pair and left column set
+    best = {}
+    for f in sorted(found, key=lambda f: (f["type"] != "one", -len(f["left_cols"]), not f["same_name"], -f["overlap"])):
+        best.setdefault((f["left"], f["right"], f["left_cols"][0]), f)
+    return list(best.values())
+
+
+def plan_joins(tables, base=None):
+    """Pick a base table and a join order that reaches every table.
+
+    Base: given, or the table that most often has "one" links out (a child table, like holdings).
+    Returns (base, joins, unreached aliases); joins are mapping-style dicts.
+    """
+    rels = find_relationships(tables)
+    if base is None:
+        score = {a: (sum(1 for r in rels if r["left"] == a and r["type"] == "one"), len(tables[a]["rows"])) for a in tables}
+        base = max(tables, key=lambda a: score[a])
+    seen, joins = [base], []
+    while True:
+        cands = [r for r in rels if r["left"] in seen and r["right"] not in seen]
+        if not cands:
+            break
+        r = sorted(cands, key=lambda r: (r["type"] != "one", not r["same_name"], -r["overlap"], -seen.index(r["left"])))[0]
+        ref = lambda a, cols: [f"{a}.{c}" for c in cols] if len(cols) > 1 else f"{a}.{cols[0]}"
+        joins.append({"from": ref(r["left"], r["left_cols"]), "to": ref(r["right"], r["right_cols"]), "type": r["type"],
+                      "_overlap": r["overlap"]})
+        seen.append(r["right"])
+    return base, joins, [a for a in tables if a not in seen]
+
+
+def alias_for(name, taken=()):
+    base = re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_") or "sheet"
+    base = base.split("_")[0] if len(base) > 14 else base
+    alias, n = base, 2
+    while alias in taken:
+        alias, n = f"{base}{n}", n + 1
+    return alias
+
+
+def build_source_rows(path, mapping):
+    """Join the tables of a multi-source mapping into flat rows keyed 'alias.column'.
+
+    Returns (rows, headers, error records, info). Rows that can't be joined, or that come from
+    source rows rejected by checks, become error records instead of rows.
+    """
+    tables = load_sources(path, mapping)
+    _check_refs(tables, mapping)
+    base = mapping.get("base") or next(iter(mapping["sources"]))
+    if base not in tables:
+        raise ValueError(f"base {base!r} is not one of the sources: {', '.join(tables)}")
+    errors, reject = run_source_checks(tables, mapping.get("checks"))
+    info = {"base": base, "base_rows": len(tables[base]["rows"]), "steps": []}
+    current = [{base: (tables[base], r)} for r in tables[base]["rows"]]
+    for j in mapping.get("joins") or []:
+        left = j["from"] if isinstance(j["from"], list) else [j["from"]]
+        right = j["to"] if isinstance(j["to"], list) else [j["to"]]
+        if len(left) != len(right):
+            raise ValueError(f"join {j}: from and to need the same number of columns")
+        la = {_split_ref(x)[0] for x in left}
+        ra = {_split_ref(x)[0] for x in right}
+        if len(la) != 1 or len(ra) != 1:
+            raise ValueError(f"join {j}: each side must use columns of one source")
+        la, ra = la.pop(), ra.pop()
+        if ra not in tables or la not in tables:
+            raise ValueError(f"join {j}: unknown source")
+        lcols, rcols = [_split_ref(x)[1] for x in left], [_split_ref(x)[1] for x in right]
+        kind = j.get("type", "one")
+        required = j.get("required", True)
+        ic = bool(j.get("ignore_case"))
+        index = {}
+        for r in tables[ra]["rows"]:
+            index.setdefault(_key(r, rcols, ic), []).append(r)
+        before, nxt = len(current), []
+        for src in current:
+            if la not in src:
+                nxt.append(src)
+                continue
+            key = _key(src[la][1], lcols, ic)
+            matches = index.get(key, [])
+            what = " / ".join(f"{c}={v!r}" for c, v in zip(lcols, key))
+            if not matches:
+                if required:
+                    errors.append({"source_row": _rows_label(src), "target_field": "(join)",
+                                   "source_columns": ", ".join(left), "value": " / ".join(key),
+                                   "problem": f"no matching row in {tables[ra]['label']} for {what}"})
+                else:
+                    nxt.append(src)
+                continue
+            if kind == "one" and len(matches) > 1:
+                errors.append({"source_row": _rows_label(src), "target_field": "(join)",
+                               "source_columns": ", ".join(left), "value": " / ".join(key),
+                               "problem": f"{len(matches)} rows in {tables[ra]['label']} match {what}; expected one "
+                                          "(add key columns, or use type: many)"})
+                continue
+            for mrow in (matches if kind == "many" else matches[:1]):
+                nxt.append({**src, ra: (tables[ra], mrow)})
+        current = nxt
+        info["steps"].append({"join": f"{', '.join(left)} -> {', '.join(right)} ({kind})", "before": before, "after": len(current)})
+
+    rows = []
+    for src in current:
+        hit = [a for a, (t, r) in src.items() if (a, id(r)) in reject]
+        if hit:
+            errors.append({"source_row": _rows_label(src), "target_field": "(check)", "source_columns": "",
+                           "value": "", "problem": f"skipped: uses {', '.join(tables[a]['label'] for a in hit)} rows that failed a check"})
+            continue
+        flat = {"__row__": _rows_label(src)}
+        for a, (t, r) in src.items():
+            for h in t["headers"]:
+                flat[f"{a}.{h}"] = r.get(h, "")
+        rows.append(flat)
+    headers = [f"{a}.{h}" for a, t in tables.items() for h in t["headers"]]
+    info["rows"] = len(rows)
+    return rows, headers, errors, info
 
 
 def run_mapping(rows, mapping, schema, on_error=None, first_row_number=2):
@@ -565,15 +941,18 @@ def run_mapping(rows, mapping, schema, on_error=None, first_row_number=2):
     out_rows, errors, seen_unique = [], [], {f["name"]: {} for f in fields if f.get("unique")}
     rejected = 0
     for i, src in enumerate(rows):
-        line = first_row_number + i
+        line = src.get("__row__", first_row_number + i)
         out, row_errors = {}, []
         for field in fields:
             spec = fmap.get(field["name"]) or {}
             if not isinstance(spec, dict):
                 spec = {"from": spec}
             cols = spec.get("from")
+            value = ""
             try:
-                if "value" in spec:
+                if "calc" in spec:
+                    value = safe_calc(spec["calc"], src)
+                elif "value" in spec:
                     value = spec["value"]
                 elif cols is None:
                     value = ""
@@ -602,7 +981,7 @@ def run_mapping(rows, mapping, schema, on_error=None, first_row_number=2):
                     seen_unique[field["name"]][result] = line
             if problem:
                 row_errors.append({"source_row": line, "target_field": field["name"],
-                                   "source_columns": ", ".join(cols) if isinstance(cols, list) else (cols or ("(constant)" if "value" in spec else "(unmapped)")),
+                                   "source_columns": ", ".join(cols) if isinstance(cols, list) else (cols or ("(calc)" if "calc" in spec else "(constant)" if "value" in spec else "(unmapped)")),
                                    "value": result, "problem": problem})
                 if on_error == "blank_field":
                     result = ""
@@ -615,6 +994,51 @@ def run_mapping(rows, mapping, schema, on_error=None, first_row_number=2):
     stats = {"rows_in": len(rows), "rows_out": len(out_rows), "rows_rejected": rejected,
              "problems": len(errors), "on_error": on_error}
     return out_rows, errors, stats
+
+
+def run_output_checks(out_rows, checks):
+    """Checks on converted rows (target field names). Returns (rows kept, error records).
+
+    - sum: target_weight_pct, by: account_number, equals: 100, reject_rows: true
+    - unique: [account_number, ticker], reject_rows: true
+    With reject_rows, every row of a failing group is held back, so no partial group is exported.
+    """
+    errors, drop = [], set()
+    for chk in checks or []:
+        do_reject = bool(chk.get("reject_rows"))
+        if "sum" in chk:
+            col = chk["sum"]
+            by = chk.get("by") or []
+            by = [by] if isinstance(by, str) else by
+            target, tol = float(chk.get("equals", 100)), float(chk.get("tolerance", 0.01))
+            groups = {}
+            for i, r in enumerate(out_rows):
+                groups.setdefault(tuple(r.get(b, "") for b in by), []).append(i)
+            for key, idx in groups.items():
+                vals = [_parse_number(out_rows[i].get(col)) for i in idx]
+                total = sum(v for v in vals if v is not None)
+                if any(v is None for v in vals) or abs(total - target) > tol:
+                    what = " / ".join(f"{b}={k!r}" for b, k in zip(by, key)) or "all rows"
+                    errors.append({"source_row": f"output rows for {what}", "target_field": col, "source_columns": "(output check)",
+                                   "value": f"{total:g}", "problem": f"{col} for {what} adds up to {total:g}, expected {target:g}"
+                                   + (f" ({len(idx)} rows held back)" if do_reject else "")})
+                    if do_reject:
+                        drop.update(idx)
+        elif "unique" in chk:
+            cols = chk["unique"] if isinstance(chk["unique"], list) else [chk["unique"]]
+            seen = {}
+            for i, r in enumerate(out_rows):
+                seen.setdefault(tuple(r.get(c, "") for c in cols), []).append(i)
+            for key, idx in seen.items():
+                if len(idx) > 1:
+                    errors.append({"source_row": f"{len(idx)} output rows", "target_field": " + ".join(cols), "source_columns": "(output check)",
+                                   "value": " / ".join(key), "problem": f"duplicate {' + '.join(cols)} {' / '.join(key)!r}"
+                                   + (" (rows held back)" if do_reject else "")})
+                    if do_reject:
+                        drop.update(idx)
+        else:
+            raise ValueError(f"unknown output check {chk!r}: use sum or unique")
+    return [r for i, r in enumerate(out_rows) if i not in drop], errors
 
 
 # ------------------------------------------------------------------ name matching (for suggestions)

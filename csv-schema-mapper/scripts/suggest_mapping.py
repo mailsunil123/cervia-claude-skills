@@ -4,6 +4,9 @@
 Usage:
   python3 suggest_mapping.py SOURCE TARGET --out mapping.yaml [--sheet NAME] [--target-sheet NAME]
 
+A workbook with several sheets (and no --sheet) gets a multi-sheet draft: `sources` for every
+sheet, a `base` sheet and the `joins` that link them, guessed from shared key columns.
+
 Matches columns by name (with common synonyms) and adds transforms suited to each
 target type (dates, numbers, yes/no, emails). It is a starting point: review every
 line, fix wrong matches, combine or split columns, and fill the TODOs.
@@ -84,6 +87,47 @@ def suggest_transforms(field, samples):
     return steps, ""
 
 
+def draft_sources(path, sheets):
+    """Guess sources, base and joins for a multi-sheet workbook; return joined sample rows too."""
+    tables, aliases = {}, {}
+    for n in sheets:
+        h, r = m.read_table(path, n)
+        if not h:
+            continue
+        al = m.alias_for(n, tables)
+        tables[al] = {"headers": h, "rows": r, "label": n}
+        aliases[al] = n
+    base, joins, unreached = m.plan_joins(tables)
+    mapping = {"sources": {al: {"sheet": n} for al, n in aliases.items() if al not in unreached},
+               "base": base, "joins": [{k: v for k, v in j.items() if not k.startswith("_")} for j in joins]}
+    rows, headers, _errs, info = m.build_source_rows(path, mapping)
+    key_cols = set()
+    for j in joins:
+        for side in ("from", "to"):
+            key_cols.update(j[side] if isinstance(j[side], list) else [j[side]])
+    y = ["# Sheets used, under a short name (alias). Refer to columns as alias.Column Name.", "sources:"]
+    y += [f"  {al}: {q({'sheet': n})}" for al, n in aliases.items() if al not in unreached]
+    y += ["", f"base: {base}   # start from the {aliases[base]!r} sheet: one output row per row there, before joins that fan out", ""]
+    if joins:
+        y.append("# How the sheets link (guessed from shared values: check each one).")
+        y.append("# type one: exactly one matching row; type many: repeat the row for every match.")
+        y.append("joins:")
+        for j in joins:
+            y.append(f"  - from: {q(j['from'])}")
+            y.append(f"    to: {q(j['to'])}")
+            y.append(f"    type: {j['type']}   # {round(100 * j['_overlap'])}% of keys found")
+    for al in unreached:
+        y.append(f"# TODO: sheet {aliases[al]!r} shares no key column with the others; add a join by hand if it is needed")
+    y += ["", "# Optional checks across sheets (uncomment and adapt):", "# checks:",
+          "#   - sum: sheet.Weight %          # e.g. weights must add up to 100 per group",
+          "#     by: sheet.Group Id",
+          "#     equals: 100",
+          "#   - unique: [sheet.Group Id, sheet.Item Id]",
+          "#   - exists: parent.Key", "#     in: other.Key", ""]
+    return {"rows": rows, "headers": headers, "yaml": y, "base": base, "joins": joins, "unreached": unreached,
+            "aliases": aliases, "key_cols": key_cols, "info": info}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("source")
@@ -95,11 +139,22 @@ def main():
     a = ap.parse_args()
     if os.path.exists(a.out) and not a.force:
         sys.exit(f"error: {a.out} exists (use --force to overwrite)")
-    headers, rows = m.read_table(a.source, a.sheet)
     schema = m.load_target(a.target, a.target_sheet)
+    sheets = [] if a.sheet else m.sheet_names(a.source)
+    multi = None
+    if len(sheets) > 1:
+        multi = draft_sources(a.source, sheets)
+        rows, headers = multi["rows"], multi["headers"]
+    else:
+        headers, rows = m.read_table(a.source, a.sheet)
 
+    def col_part(h):
+        return h.split(".", 1)[1] if multi and "." in h else h
+
+    order = {h: i for i, h in enumerate(headers)}  # base sheet first, then join order
     # best source column per target field, each source column used once
-    pairs = sorted(((m.name_score(f["name"], h), f["name"], h) for f in schema["fields"] for h in headers), reverse=True)
+    pairs = sorted(((m.name_score(f["name"], col_part(h)), -order[h], f["name"], h) for f in schema["fields"] for h in headers), reverse=True)
+    pairs = [(sc, fname, h) for sc, _o, fname, h in pairs]
     chosen, used = {}, set()
     for score, fname, h in pairs:
         if score < 0.62 or fname in chosen or h in used:
@@ -108,7 +163,9 @@ def main():
         used.add(h)
 
     combos = {}
-    lowered = {m.norm_name(h): h for h in headers}
+    lowered = {}
+    for h in headers:
+        lowered.setdefault(m.norm_name(col_part(h)), h)
     first = next((lowered[k] for k in ("first_name", "firstname", "given_name", "forename", "fname") if k in lowered), None)
     last = next((lowered[k] for k in ("last_name", "lastname", "surname", "family_name", "lname") if k in lowered), None)
     for f in schema["fields"]:
@@ -124,6 +181,10 @@ def main():
         "# Each target field takes `from: <source column>` (or a list of columns), or `value: <constant>`,",
         "# then an optional list of `transform` steps applied in order. See references/mapping-reference.md.",
         "",
+    ]
+    if multi:
+        lines += multi["yaml"]
+    lines += [
         "options:",
         "  on_error: reject_row   # reject_row | blank_field | keep",
         "",
@@ -152,12 +213,19 @@ def main():
             lines.append(f"    from: {q(combos[f['name']])}   # check: combined first + last name")
             lines.append(f"    transform: {q([{'join': ' '}, 'collapse_spaces', 'title'])}")
         else:
-            lines.append("    from: null   # TODO: no matching source column; pick one, combine several, use value:, or leave empty")
-    unused = [h for h in headers if h not in used]
+            hint = "use value:, calc: \"{a.col} * {b.col}\", " if multi else "use value:, "
+            lines.append(f"    from: null   # TODO: no matching source column; pick one, combine several, {hint}or leave empty")
+    keys = multi["key_cols"] if multi else set()
+    unused = [h for h in headers if h not in used and h not in keys]
     if unused:
         lines += ["", "# Source columns not used yet:"] + [f"#   - {h}" for h in unused]
     open(a.out, "w", encoding="utf-8").write("\n".join(lines) + "\n")
     print(f"Draft mapping written to {a.out}")
+    if multi:
+        print(f"  sheets: {', '.join(f'{al} = {lab}' for al, lab in multi['aliases'].items())}")
+        print(f"  base: {multi['base']}; joins guessed: {len(multi['joins'])}"
+              + (f"; NOT linked: {', '.join(multi['unreached'])}" if multi["unreached"] else ""))
+        print(f"  {multi['info']['base_rows']} base rows -> {multi['info']['rows']} rows after joins")
     print(f"  matched {len(chosen)} of {len(schema['fields'])} target fields; {len(unused)} source columns unused")
     todo = sum(1 for l in lines if "TODO" in l or "check" in l)
     print(f"  {todo} lines marked TODO/check: review them before converting")

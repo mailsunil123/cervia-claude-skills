@@ -42,7 +42,11 @@ def main():
             if isinstance(v, dict) and ("TODO" in str(v.get("transform")) or "TODO" in str(v.get("value")))]
     if todo:
         sys.exit(f"error: the mapping still contains TODO values for: {', '.join(todo)}")
-    headers, rows = m.read_table(a.source, a.sheet or mapping.get("sheet"))
+    pre_errors, info = [], None
+    if mapping.get("sources"):  # several sheets / files joined together
+        rows, headers, pre_errors, info = m.build_source_rows(a.source, mapping)
+    else:
+        headers, rows = m.read_table(a.source, a.sheet or mapping.get("sheet"))
     problems = m.check_mapping(mapping, headers, schema)
     if problems:
         sys.exit("error: fix the mapping first:\n  - " + "\n  - ".join(problems) +
@@ -50,16 +54,30 @@ def main():
     if a.limit:
         rows = rows[: a.limit]
     out_rows, errors, stats = m.run_mapping(rows, mapping, schema, a.on_error)
+    before_checks = len(out_rows)
+    out_rows, out_errors = m.run_output_checks(out_rows, mapping.get("output_checks"))
+    held_back = before_checks - len(out_rows)
+    errors = pre_errors + errors + out_errors
 
     m.write_csv(a.out, [f["name"] for f in schema["fields"]], out_rows)
     err_path = a.errors or os.path.splitext(a.out)[0] + "_errors.csv"
     m.write_csv(err_path, ["source_row", "target_field", "source_columns", "value", "problem"], errors)
 
-    print(f"Rows read:      {stats['rows_in']}")
-    print(f"Rows written:   {stats['rows_out']}  -> {a.out}")
+    if info:
+        print(f"Base rows ({info['base']}): {info['base_rows']}")
+        for st in info["steps"]:
+            note = "  (one row became several)" if st["after"] > st["before"] else ""
+            print(f"  join {st['join']}: {st['before']} -> {st['after']} rows{note}")
+        dropped = sum(1 for e in pre_errors if e["target_field"] in ("(join)",) or e["problem"].startswith("skipped"))
+        checks = sum(1 for e in pre_errors if e["target_field"] == "(check)" and not e["problem"].startswith("skipped"))
+        print(f"  rows not joined or skipped: {dropped}   failed checks: {checks}")
+    print(f"Rows {'after joins' if info else 'read'}:{'' if info else '     '} {stats['rows_in']}")
+    print(f"Rows written:   {len(out_rows)}  -> {a.out}")
     if stats["on_error"] == "reject_row":
-        print(f"Rows rejected:  {stats['rows_rejected']}")
-    print(f"Problems:       {stats['problems']}  -> {err_path}")
+        print(f"Rows rejected:  {stats['rows_rejected']}" + ("  (at validation)" if info else ""))
+    if held_back:
+        print(f"Rows held back: {held_back}  (output checks)")
+    print(f"Problems:       {len(errors)}  -> {err_path}")
     if errors:
         by = collections.Counter((e["target_field"], e["problem"].split(":")[0].split(" got ")[0].split(" (")[0]) for e in errors)
         print("\nMost common problems:")

@@ -32,22 +32,28 @@ def main():
     import collections as _c
     import sys as _sys
     p = _ap.ArgumentParser(description=__DESCRIPTION__)
-    p.add_argument("input", help="source .csv or .xlsx file")
+    p.add_argument("input", help="source .csv or .xlsx file (the workbook, for multi-sheet mappings)")
     p.add_argument("output", help="converted .csv file to write")
     p.add_argument("errors", nargs="?", help="error report .csv (default: OUTPUT_errors.csv)")
     p.add_argument("--sheet", help="Excel sheet name or number")
     p.add_argument("--on-error", choices=["reject_row", "blank_field", "keep"])
     p.add_argument("--strict", action="store_true", help="exit with code 1 if there are problems")
     a = p.parse_args()
-    headers, rows = read_table(a.input, a.sheet or MAPPING.get("sheet"))
+    pre_errors = []
+    if MAPPING.get("sources"):
+        rows, headers, pre_errors, _info = build_source_rows(a.input, MAPPING)
+    else:
+        headers, rows = read_table(a.input, a.sheet or MAPPING.get("sheet"))
     problems = check_mapping(MAPPING, headers, SCHEMA)
     if problems:
         _sys.exit("error: this file doesn't fit the mapping:\n  - " + "\n  - ".join(problems))
     out_rows, errors, stats = run_mapping(rows, MAPPING, SCHEMA, a.on_error)
+    out_rows, out_errors = run_output_checks(out_rows, MAPPING.get("output_checks"))
+    errors = pre_errors + errors + out_errors
     write_csv(a.output, [f["name"] for f in SCHEMA["fields"]], out_rows)
     err = a.errors or os.path.splitext(a.output)[0] + "_errors.csv"
     write_csv(err, ["source_row", "target_field", "source_columns", "value", "problem"], errors)
-    print(f"Rows read: {stats['rows_in']}  written: {stats['rows_out']}  rejected: {stats['rows_rejected']}  problems: {stats['problems']}")
+    print(f"Rows read: {stats['rows_in']}  written: {len(out_rows)}  rejected: {stats['rows_rejected']}  problems: {len(errors)}")
     print(f"Output: {a.output}\nErrors: {err}")
     _sys.exit(1 if a.strict and errors else 0)
 

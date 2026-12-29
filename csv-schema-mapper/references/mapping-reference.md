@@ -1,6 +1,6 @@
 # Mapping file reference
 
-A mapping is a YAML file with two parts: `options` and `fields`. Each key under `fields` is a **target** field name (exactly as in the target schema or template).
+A mapping is a YAML file with two parts: `options` and `fields` (plus `sources`, `joins` and `checks` when the data spans several sheets; see [Several sheets or files](#several-sheets-or-files-joins)). Each key under `fields` is a **target** field name (exactly as in the target schema or template).
 
 ```yaml
 options:
@@ -31,6 +31,7 @@ Target fields not listed are left empty. A required field that is empty is repor
 | `from: Column` | value of that source column |
 | `from: [A, B]` | several columns; combine with `join`, `coalesce` or `pick`, otherwise joined with a space |
 | `value: X` | the same constant for every row |
+| `calc: "{a.x} * {b.y}"` | arithmetic on columns (see [Calculated fields](#calculated-fields)) |
 
 ## Transforms
 
@@ -110,4 +111,90 @@ After the transforms, each value is checked against the target field: type, `req
 
 ## Checks before converting
 
-`convert.py` stops before converting if the mapping names a source column that doesn't exist (it suggests the closest names), uses an unknown transform, lists a field not in the target, leaves a required field unmapped, or still contains `TODO`.
+`convert.py` stops before converting if the mapping names a source column that doesn't exist (it suggests the closest names), uses an unknown transform, lists a field not in the target, leaves a required field unmapped, or still contains `TODO`. With several sheets it also checks that every `alias.column` in `joins` and `checks` exists, and that `calc` formulas only use known columns.
+
+## Several sheets or files (joins)
+
+When the source data is spread over several tabs of a workbook (or several files), add `sources`, `base` and `joins`. The engine joins the tabs into one wide table first, and then maps it like a single sheet. Columns are then named `alias.Column Name`, in `from:`, `calc:` and checks alike.
+
+```yaml
+sources:
+  holdings: {sheet: Holdings}
+  models:   {sheet: "Models & Sleeves"}       # quote names with & : # or leading spaces
+  accounts: {sheet: Accounts}
+  prices:   {file: prices.csv}                # another file, next to the source workbook
+
+base: holdings          # one output row per row of this source (before joins that fan out)
+
+joins:
+  - from: [holdings.Model Code, holdings.Sleeve ID]   # composite key: all columns must match
+    to:   [models.Model Code, models.Sleeve ID]
+    type: one           # exactly one match expected
+  - from: models.Model Code
+    to:   accounts.Model Code
+    type: many          # repeat the row for every matching account
+  - from: holdings.Ticker
+    to:   prices.Symbol
+    type: one
+    required: false     # keep the row (with empty price columns) when nothing matches
+    ignore_case: true   # "exdv" matches "EXDV"
+```
+
+| Join key | Meaning |
+|---|---|
+| `from` | column(s) of a source already joined (the base, or an earlier join) |
+| `to` | column(s) of the source being added |
+| `type: one` | each row must find exactly one match. No match, or several, goes to the error report as `(join)` |
+| `type: many` | each match produces its own output row (one model, many accounts) |
+| `required` | default `true`: a row with no match is dropped and reported. `false`: kept with the new columns empty |
+| `ignore_case` | compare keys without regard to case. Spaces around keys are always ignored |
+
+Joins run in the order listed; each one can use columns of any source joined before it. Error report rows name every source row involved, for example `Holdings row 6, Models & Sleeves row 5, Accounts row 7`. `convert.py` prints the row count after each join, so an unexpected fan-out is easy to spot.
+
+`profile.py` and `suggest_mapping.py` look at all sheets of a workbook when no `--sheet` is given, find columns whose values link the sheets (including two-column keys), and draft `sources`, `base` and `joins` for you. Check every guess: a link found from data is a hint, not proof.
+
+### Calculated fields
+
+```yaml
+  target_value:
+    calc: "{accounts.Market Value} * {models.Sleeve Target %} / 100 * {holdings.Weight in Sleeve}"
+    transform: [{round: 2}]
+```
+
+`calc` evaluates arithmetic on columns: `+ - * /`, brackets, numbers, and `round`, `abs`, `min`, `max`. Each `{alias.column}` is read as a number with the same rules as the `number` transform (currency, thousands separators, brackets for negatives). Nothing else can run. An empty or non-numeric value, or a division by zero, is a problem for that row in the report. Transforms run on the result.
+
+Mind the percentages. A cell typed `60%` in a CSV is read as 0.6, Excel percent cells hold fractions (0.7 shown as 70%), and a plain `60` stays 60. Look at `profile.py` examples to see which one you have, and write the formula for it.
+
+### Checks across sheets
+
+`checks` run on the source tabs **before** joining. Each failing check is one line in the error report. With `reject_rows: true`, the source rows involved are left out, so no output is built from them (each skipped output row is reported).
+
+```yaml
+checks:
+  - sum: models.Sleeve Target %       # values per group must add up to a total
+    by: models.Model Code             # one column or a list
+    equals: 100                       # default 100
+    tolerance: 0.01                   # default 0.01
+    reject_rows: true
+  - unique: [holdings.Model Code, holdings.Sleeve ID, holdings.Ticker]
+    reject_rows: true
+  - exists: accounts.Model Code       # every value must appear in another source
+    in: models.Model Code
+```
+
+`output_checks` run on the **converted** rows (target field names), after validation:
+
+```yaml
+output_checks:
+  - sum: target_weight_pct
+    by: account_number
+    equals: 100
+    reject_rows: true                 # hold back ALL rows of a failing account
+  - unique: [account_number, ticker]
+```
+
+Use an output check when a partial result would be worse than none: if one position of an account fails validation, holding back the whole account stops a half-built portfolio from being loaded.
+
+### One workbook, several target files
+
+If the target system wants separate files (an accounts file, a models file, a positions file), write one mapping per target. A mapping without joins can still use `sources` to point at a sheet, or simply use `--sheet`. Add `exists` checks to the child mappings so broken links are caught in every file.
